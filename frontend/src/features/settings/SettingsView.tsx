@@ -291,7 +291,7 @@ export const SettingsView: React.FC = () => {
                                 onChange={(e) => useQuarkStore.getState().setDownloadThreads(Number(e.target.value))}
                                 className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-500"
                             />
-                            <p className="mt-2 text-[11px] text-slate-400 font-medium">单个文件的分片线程数，范围 1-128，默认 16</p>
+                            <p className="mt-2 text-[11px] text-slate-400 font-medium">单个文件的分片线程数，范围 1-128，默认 64</p>
                         </div>
 
                         <div className="p-4 bg-slate-50/70 rounded-2xl border border-slate-100">
@@ -306,7 +306,7 @@ export const SettingsView: React.FC = () => {
                                 onChange={(e) => useQuarkStore.getState().setDownloadConcurrency(Number(e.target.value))}
                                 className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-500"
                             />
-                            <p className="mt-2 text-[11px] text-slate-400 font-medium">同时下载的文件数量，范围 1-10</p>
+                            <p className="mt-2 text-[11px] text-slate-400 font-medium">同时下载的文件数量，范围 1-10，默认 2</p>
                         </div>
                     </div>
                 </SettingsSection>

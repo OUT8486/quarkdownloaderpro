@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useQuarkStore } from '../../store/useQuarkStore';
+import { collectSelectedFiles, useQuarkStore } from '../../store/useQuarkStore';
 import type { DownloadTask, LogEntry } from '../../store/useQuarkStore';
 import { quarkApi } from '../../services/quarkApi';
 import { getErrorMessage, sleep } from '../../utils';
@@ -24,6 +24,44 @@ export interface DownloadBatchRequest {
     /** true = 续传：后端复用上次遗留的分片文件，从断点接着下 */
     resume?: boolean;
 }
+
+/** 直接从当前全局选中项创建并启动一个下载批次。 */
+export const downloadSelectedFiles = async (): Promise<void> => {
+    const store = useQuarkStore.getState();
+    if (store.selectedKeys.size === 0) {
+        store.notify('请先在文件树中勾选要下载的文件', 'warn');
+        return;
+    }
+    if (!store.isLoggedIn) {
+        store.addLog('请先登录账号', 'warn');
+        store.notify('请先登录账号', 'warn');
+        return;
+    }
+    if (batchState.running) {
+        store.notify('已有任务正在进行中，请稍候', 'warn');
+        return;
+    }
+
+    const filesToDownload = collectSelectedFiles(store.shares, store.selectedKeys);
+    if (filesToDownload.length === 0) {
+        store.notify('没有可处理的文件', 'warn');
+        return;
+    }
+
+    const tasks = store.createTasks(filesToDownload.map(({ share, file }) => ({
+        shareId: share.id,
+        pwdId: share.pwdId,
+        stoken: share.stoken,
+        shareUrl: share.shareUrl,
+        fid: file.fid,
+        file_name: file.file_name,
+        size: file.size,
+        shareFidToken: file.share_fid_token,
+    })));
+
+    store.notify(`已开始下载 ${tasks.length} 个文件`, 'info');
+    await runDownloadBatch({ tasks });
+};
 
 // 单个任务的最终结果：批次收尾时据此汇总成功 / 失败 / 已取消
 type TaskOutcome = 'done' | 'failed' | 'cancelled';

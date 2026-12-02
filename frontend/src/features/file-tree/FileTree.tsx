@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+    Check,
+    CheckSquare,
     ChevronRight,
+    Minus,
     Folder,
     FileText,
     Video,
@@ -10,6 +13,7 @@ import {
     Smartphone,
     FileCode,
     File as FileIcon,
+    Square,
 } from 'lucide-react';
 import { useQuarkStore, fileKey, selectActiveShare } from '../../store/useQuarkStore';
 import type { ShareFileNode } from '../../types/quark';
@@ -34,6 +38,11 @@ const getFileIcon = (name: string, isDir: boolean) => {
     }
 };
 
+const collectDescendantFileIds = (node: ShareFileNode): string[] => {
+    if (!node.isDir) return [node.fid];
+    return node.children.flatMap(collectDescendantFileIds);
+};
+
 const SIZE_COL_CLASS = 'file-tree-size-col items-center justify-end overflow-hidden text-right whitespace-nowrap';
 const DATE_COL_CLASS = 'file-tree-date-col items-center justify-end overflow-hidden text-right whitespace-nowrap';
 
@@ -46,8 +55,10 @@ interface FileRowProps {
 }
 
 const FileRow: React.FC<FileRowProps> = ({ node, shareId, expanded, onToggleExpand }) => {
-    const isSelected = useQuarkStore((state) => state.selectedKeys.has(fileKey(shareId, node.fid)));
+    const selectedKeys = useQuarkStore((state) => state.selectedKeys);
+    const isSelected = selectedKeys.has(fileKey(shareId, node.fid));
     const toggleFileSelection = useQuarkStore((state) => state.toggleFileSelection);
+    const setFilesSelection = useQuarkStore((state) => state.setFilesSelection);
     const sizeText = formatSize(node.size);
     const updatedText = node.updated_at ? formatTime(node.updated_at) : '';
     const updatedDateText = updatedText.split(' ')[0] || '';
@@ -85,7 +96,52 @@ const FileRow: React.FC<FileRowProps> = ({ node, shareId, expanded, onToggleExpa
                     />
                 </div>
             )}
-            {node.isDir && <div className="w-4 shrink-0 sm:w-5" />}
+            {node.isDir && (() => {
+                const descendantFids = collectDescendantFileIds(node);
+                const selectedCount = descendantFids.reduce(
+                    (count, fid) => count + (selectedKeys.has(fileKey(shareId, fid)) ? 1 : 0),
+                    0
+                );
+                const allSelected = descendantFids.length > 0 && selectedCount === descendantFids.length;
+                const partiallySelected = selectedCount > 0 && !allSelected;
+
+                return (
+                    <div className="flex w-4 shrink-0 items-center justify-center sm:w-5">
+                        <button
+                            type="button"
+                            disabled={descendantFids.length === 0}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                setFilesSelection(shareId, descendantFids, !allSelected);
+                            }}
+                            title={
+                                descendantFids.length === 0
+                                    ? '文件夹内没有可下载文件'
+                                    : allSelected
+                                        ? `取消选择此文件夹中的 ${descendantFids.length} 个文件`
+                                        : `选择此文件夹中的 ${descendantFids.length} 个文件`
+                            }
+                            aria-label={allSelected ? '取消全选此文件夹' : '全选此文件夹'}
+                            className={cn(
+                                'flex h-5 w-5 items-center justify-center rounded-full border transition-all disabled:cursor-not-allowed disabled:opacity-35',
+                                allSelected
+                                    ? 'border-indigo-500 bg-indigo-500 text-white shadow-sm shadow-indigo-200'
+                                    : partiallySelected
+                                        ? 'border-indigo-300 bg-indigo-50 text-indigo-500'
+                                        : 'border-slate-300 bg-white text-transparent hover:border-indigo-400 hover:bg-indigo-50'
+                            )}
+                        >
+                            {allSelected ? (
+                                <Check size={12} strokeWidth={3} />
+                            ) : partiallySelected ? (
+                                <Minus size={11} strokeWidth={3} />
+                            ) : (
+                                <span className="h-1.5 w-1.5 rounded-full bg-transparent" />
+                            )}
+                        </button>
+                    </div>
+                );
+            })()}
 
             <div className="shrink-0 transition-transform duration-200 group-hover:scale-110">
                 {getFileIcon(node.file_name, node.isDir)}
@@ -121,6 +177,9 @@ const FileRow: React.FC<FileRowProps> = ({ node, shareId, expanded, onToggleExpa
 export const FileTree: React.FC = () => {
     // 多链接：这里只渲染「当前激活链接」的那棵树，切换链接即切换目录树
     const activeShare = useQuarkStore((state) => selectActiveShare(state));
+    const selectedKeys = useQuarkStore((state) => state.selectedKeys);
+    const selectAllFiles = useQuarkStore((state) => state.selectAllFiles);
+    const clearShareSelection = useQuarkStore((state) => state.clearShareSelection);
     // 展开状态保存在组件本地，避免直接修改 store 里的树对象（那样不会触发 zustand 更新）
     const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
@@ -134,6 +193,16 @@ export const FileTree: React.FC = () => {
 
     const toggleExpand = (node: ShareFileNode): void => {
         setExpandedMap((prev) => ({ ...prev, [node.fid]: !(prev[node.fid] ?? node.expanded) }));
+    };
+
+    const allFiles = activeShare?.allFiles ?? [];
+    const isAllSelected = !!activeShare && allFiles.length > 0
+        && allFiles.every((file) => selectedKeys.has(fileKey(activeShare.id, file.fid)));
+
+    const handleToggleSelectAll = () => {
+        if (!activeShare || allFiles.length === 0) return;
+        if (isAllSelected) clearShareSelection(activeShare.id);
+        else selectAllFiles(activeShare.id);
     };
 
     const renderNodes = (nodes: ShareFileNode[], shareId: string) => {
@@ -169,11 +238,28 @@ export const FileTree: React.FC = () => {
                     <div className="w-4 shrink-0 sm:w-5" />
                     <div className="w-4 shrink-0 sm:w-5" />
                     <div className="w-[18px] shrink-0" />
-                    <div className="min-w-0 flex-1">
-                        文件列表
-                        <span className="ml-2 text-[10px] font-bold normal-case tracking-normal text-indigo-500/80 tabular-nums">
-                            {activeShare.allFiles.length} 个文件
-                        </span>
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <div className="min-w-0 truncate">
+                            文件列表
+                            <span className="ml-2 text-[10px] font-bold normal-case tracking-normal text-indigo-500/80 tabular-nums">
+                                {activeShare.allFiles.length} 个文件
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleToggleSelectAll}
+                            disabled={allFiles.length === 0}
+                            title={isAllSelected ? '取消选中当前分享根目录及所有子文件夹中的文件' : '全选当前分享根目录及所有子文件夹中的文件'}
+                            className={cn(
+                                'ml-auto flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10px] font-bold transition-colors disabled:opacity-40',
+                                isAllSelected
+                                    ? 'bg-indigo-50 text-indigo-600 hover:bg-indigo-100'
+                                    : 'text-slate-500 hover:bg-white hover:text-indigo-600'
+                            )}
+                        >
+                            {isAllSelected ? <CheckSquare size={13} /> : <Square size={13} />}
+                            {isAllSelected ? '取消全选' : '全选文件'}
+                        </button>
                     </div>
                     <div className={SIZE_COL_CLASS}>大小</div>
                     <div className={DATE_COL_CLASS}>日期</div>

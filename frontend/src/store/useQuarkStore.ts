@@ -397,6 +397,7 @@ interface QuarkState {
 
     // 跨链接选择
     toggleFileSelection: (shareId: string, fid: string) => void;
+    setFilesSelection: (shareId: string, fids: string[], selected: boolean) => void;
     selectAllFiles: (shareId: string) => void;
     clearShareSelection: (shareId: string) => void;
     clearSelection: () => void;
@@ -443,9 +444,9 @@ export const useQuarkStore = create<QuarkState>((set) => ({
         total: 0,
         text: '',
     },
-    downloadConcurrency: Number(localStorage.getItem('download_concurrency')) || 5,
-    // 单文件下载线程数：与后端保持一致，限制在 1..128，默认 16（历史遗留的 999 会被收敛到 128）
-    downloadThreads: Math.max(1, Math.min(128, Number(localStorage.getItem('download_threads')) || 16)),
+    downloadConcurrency: Math.max(1, Math.min(10, Number(localStorage.getItem('download_concurrency')) || 2)),
+    // 单文件下载线程数：与后端保持一致，限制在 1..128，默认 64（历史遗留的 999 会被收敛到 128）
+    downloadThreads: Math.max(1, Math.min(128, Number(localStorage.getItem('download_threads')) || 64)),
     // 每个文件一条任务行：排队顺序、进度与暂停/取消状态都挂在这里（刷新后由 App 挂载时清理残留）
     downloadTasks: [],
     // 解析历史懒加载：store 创建时读一次本地缓存，之后每次变更都落盘
@@ -483,7 +484,7 @@ export const useQuarkStore = create<QuarkState>((set) => ({
     },
     setDownloadThreads: (value: number) => {
         // 与后端 download_file 的线程数上限保持一致：1..128
-        const normalized = Math.max(1, Math.min(128, Number.isFinite(value) ? Math.round(value) : 16));
+        const normalized = Math.max(1, Math.min(128, Number.isFinite(value) ? Math.round(value) : 64));
         localStorage.setItem('download_threads', normalized.toString());
 
         set({ downloadThreads: normalized });
@@ -541,6 +542,15 @@ export const useQuarkStore = create<QuarkState>((set) => ({
         const newSet = new Set(state.selectedKeys);
         if (newSet.has(key)) newSet.delete(key);
         else newSet.add(key);
+        return { selectedKeys: newSet };
+    }),
+    setFilesSelection: (shareId: string, fids: string[], selected: boolean) => set((state: QuarkState) => {
+        const newSet = new Set(state.selectedKeys);
+        for (const fid of fids) {
+            const key = fileKey(shareId, fid);
+            if (selected) newSet.add(key);
+            else newSet.delete(key);
+        }
         return { selectedKeys: newSet };
     }),
     selectAllFiles: (shareId: string) => set((state: QuarkState) => {

@@ -16,7 +16,7 @@ import type { LogEntry } from '../../store/useQuarkStore';
 import { formatSize, cn } from '../../utils';
 import { Button } from '../../components/ui/button';
 import { batchState, cancelAllTasks, pauseAllTasks, resumeAllTasks } from './taskControls';
-import { runDownloadBatch } from './downloadBatch';
+import { downloadSelectedFiles } from './downloadBatch';
 
 // 日志类型 -> 文本颜色（浅色面板上的可读配色）
 const LOG_TYPE_CLASS: Record<LogEntry['type'], string> = {
@@ -46,14 +46,10 @@ export const DownloadManager: React.FC<DownloadManagerProps> = ({ onClose }) => 
         batchPaused,
         progress,
         setProgress,
-        addLog,
         logs,
         clearLogs,
-        isLoggedIn,
         downloadConcurrency,
         downloadThreads,
-        notify,
-        createTasks,
     } = useQuarkStore();
 
     // 当前激活链接决定「全选」的范围；已选数量 / 大小则跨所有链接聚合统计
@@ -101,41 +97,7 @@ export const DownloadManager: React.FC<DownloadManagerProps> = ({ onClose }) => 
     };
 
     const startDownload = async () => {
-        if (selectedKeys.size === 0) return;
-        if (batchState.running) {
-            // 上一轮任务尚未收尾（例如取消后仍在等待后端返回）
-            notify('已有任务正在进行中，请稍候', 'warn');
-            return;
-        }
-        if (!isLoggedIn) {
-            addLog('请先登录账号', 'warn');
-            notify('请先登录账号', 'warn');
-            return;
-        }
-
-        // 跨链接聚合：每个任务自带所属链接的上下文（转存的 pwdId/stoken/token 各不相同）
-        const filesToDownload = collectSelectedFiles(shares, selectedKeys);
-        if (filesToDownload.length === 0) {
-            addLog('没有可处理的文件', 'warn');
-            notify('没有可处理的文件', 'warn');
-            return;
-        }
-
-        // 每个文件一条任务行：id 由前端生成，逐个暂停/继续/取消与进度事件都用它寻址
-        // 分享上下文写在 task 上（随未完成队列落盘），重启后据此恢复队列并续传
-        const tasks = createTasks(filesToDownload.map(({ share, file }) => ({
-            shareId: share.id,
-            pwdId: share.pwdId,
-            stoken: share.stoken,
-            shareUrl: share.shareUrl,
-            fid: file.fid,
-            file_name: file.file_name,
-            size: file.size,
-            shareFidToken: file.share_fid_token,
-        })));
-
-        // 流水线放在 downloadBatch：下载面板被卸载后任务照样继续跑
-        await runDownloadBatch({ tasks });
+        await downloadSelectedFiles();
     };
 
     // 一条链接都没有时没有可下载的内容；解析中/空目录的链接仍然保留面板

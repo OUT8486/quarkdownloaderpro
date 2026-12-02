@@ -130,7 +130,7 @@ async fn wait_if_paused(task_id: &str, epoch: u64) -> Result<(), String> {
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
 const MIN_MULTITHREAD_SIZE: u64 = 10 * 1024 * 1024; // 10MB 以下走单线程
 /// 每文件默认分片线程数（与前端滑块默认值保持一致）
-const DEFAULT_THREADS: usize = 16;
+const DEFAULT_THREADS: usize = 64;
 /// 每文件最大分片线程数（与前端滑块上限保持一致，上限 128）
 const MAX_THREADS: usize = 128;
 /// 单个分片的最大重试次数

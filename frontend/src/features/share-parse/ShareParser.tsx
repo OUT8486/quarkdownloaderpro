@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Loader2, Link2, ChevronUp, CloudDownload, Zap } from 'lucide-react';
+import { Download, Loader2, Link2, Zap } from 'lucide-react';
 import { useQuarkStore } from '../../store/useQuarkStore';
 import { quarkApi, parseShareUrl, collectFiles, countDirs } from '../../services/quarkApi';
 import type { RawFileItem, ShareFileNode } from '../../types/quark';
@@ -7,7 +7,7 @@ import { getErrorMessage, cn } from '../../utils';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { SearchContainer, GradientGlow } from '../../components/ui/card';
-import { DownloadManager } from '../download/DownloadManager';
+import { downloadSelectedFiles } from '../download/downloadBatch';
 import { motion, AnimatePresence } from 'framer-motion';
 
 type ParseProgressReporter = (list: RawFileItem[], depth: number, page: number) => void;
@@ -35,6 +35,7 @@ export const ShareParser: React.FC = () => {
         cookie,
         shares,
         selectedKeys,
+        downloading,
         upsertShare,
         updateShare,
         addLog,
@@ -44,15 +45,12 @@ export const ShareParser: React.FC = () => {
         clearPendingParse
     } = useQuarkStore();
     const [loading, setLoading] = useState(false);
-    // 面板显式开关状态：按钮随时可切换，选中文件时自动展开
-    const [panelOpen, setPanelOpen] = useState(false);
     const [showSuccessPulse, setShowSuccessPulse] = useState(false);
     const [parseStatus, setParseStatus] = useState<ParseStatus | null>(null);
 
     // 已解析任意一条链接就算「已解析」：多链接是追加式的，不会因为再次输入而清空
     const isParsed = shares.length > 0;
 
-    const prevSelectedSize = useRef(selectedKeys.size);
     // 解析重入保护：Enter 键路径会绕过按钮的 disabled
     const parseInFlightRef = useRef(false);
 
@@ -252,20 +250,13 @@ export const ShareParser: React.FC = () => {
         }
     };
 
-    // 选择是按全部链接汇总的：跨链接选中任意文件时就展开面板，清空选择时自动收起
-    useEffect(() => {
-        if (prevSelectedSize.current === 0 && selectedKeys.size > 0) {
-            setPanelOpen(true);
-        } else if (selectedKeys.size === 0 && prevSelectedSize.current > 0) {
-            setPanelOpen(false);
+    const handleDownloadSelected = () => {
+        if (selectedKeys.size === 0) {
+            notify('请先在文件树中勾选要下载的文件', 'warn');
+            return;
         }
-        prevSelectedSize.current = selectedKeys.size;
-    }, [selectedKeys.size]);
-
-    // 链接被全部移除后没有可下载内容：把悬浮面板一并收起，避免留下一个空面板
-    useEffect(() => {
-        if (shares.length === 0) setPanelOpen(false);
-    }, [shares.length]);
+        void downloadSelectedFiles();
+    };
 
     // handleParse 每次渲染都会重建，用 ref 保存最新引用：一键重新解析的 effect
     // 因此无需把整段解析逻辑塞进依赖数组，也不会读到过期的 loading / cookie
@@ -343,59 +334,31 @@ export const ShareParser: React.FC = () => {
 
                         <AnimatePresence>
                             {isParsed && (
-                                <motion.div className="relative">
-                                    <motion.button
-                                        initial={{ opacity: 0, scale: 0.8 }}
-                                        animate={{
-                                            opacity: 1,
-                                            scale: 1,
-                                            background: panelOpen
-                                                ? "linear-gradient(135deg, #6366f1, #8b5cf6)"
-                                                : "#e0e7ff"
-                                        }}
-                                        exit={{ opacity: 0, scale: 0.8 }}
-                                        whileHover={{ scale: 1.05 }}
-                                        whileTap={{ scale: 0.95 }}
-                                        onClick={() => setPanelOpen((open) => !open)}
-                                        title={panelOpen ? '收起下载面板' : '打开下载面板'}
-                                        aria-label={panelOpen ? '收起下载面板' : '打开下载面板'}
-                                        className={cn(
-                                            "relative z-10 w-12 h-12 flex items-center justify-center rounded-xl shadow-sm transition-all duration-500",
-                                            panelOpen ? "shadow-indigo-200 shadow-lg" : "hover:bg-indigo-200/50"
-                                        )}
-                                        // 强制通过 style 设置颜色，防止 tailwind 类冲突
-                                        style={{ color: panelOpen ? '#ffffff' : '#4f46e5' }}
+                                <motion.div
+                                    initial={{ opacity: 0, x: -8, scale: 0.92 }}
+                                    animate={{ opacity: 1, x: 0, scale: 1 }}
+                                    exit={{ opacity: 0, x: -8, scale: 0.92 }}
+                                >
+                                    <Button
+                                        type="button"
+                                        onClick={handleDownloadSelected}
+                                        disabled={selectedKeys.size === 0 || downloading}
+                                        variant="outline"
+                                        title={selectedKeys.size === 0 ? '请先在文件树中勾选文件' : '下载当前已选文件'}
+                                        className="h-10 rounded-lg border-indigo-100 bg-indigo-50/70 px-3 text-[11px] font-bold text-indigo-600 shadow-sm hover:border-indigo-200 hover:bg-indigo-100 hover:text-indigo-700 disabled:opacity-45"
                                     >
-                                        {/* 已选数量角标：面板收起时也能看到跨链接累计选了多少 */}
+                                        {downloading ? (
+                                            <Loader2 size={14} className="animate-spin" />
+                                        ) : (
+                                            <Download size={14} />
+                                        )}
+                                        <span>{downloading ? '下载中' : '下载所选文件'}</span>
                                         {selectedKeys.size > 0 && (
-                                            <span className="absolute -right-1 -top-1 z-20 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-black text-white shadow ring-2 ring-white">
+                                            <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-black text-white tabular-nums">
                                                 {selectedKeys.size > 99 ? '99+' : selectedKeys.size}
                                             </span>
                                         )}
-                                        <AnimatePresence mode="wait">
-                                            <motion.div
-                                                key={panelOpen ? "open" : "closed"}
-                                                initial={{ scale: 0.5, opacity: 0 }}
-                                                animate={{
-                                                    scale: [1, 1.4, 1],
-                                                    opacity: [0.8, 1, 0.8],
-                                                    filter: panelOpen
-                                                        ? ["drop-shadow(0 0 0px #fff)", "drop-shadow(0 0 8px #fff)", "drop-shadow(0 0 0px #fff)"]
-                                                        : ["drop-shadow(0 0 0px rgba(99,102,241,0.5))", "drop-shadow(0 0 8px rgba(99,102,241,0.8))", "drop-shadow(0 0 0px rgba(99,102,241,0.5))"]
-                                                }}
-                                                exit={{ scale: 0.5, opacity: 0 }}
-                                                transition={{ repeat: Infinity, duration: 1.2, ease: "easeInOut" }}
-                                                className="flex items-center justify-center"
-                                            >
-                                                {/* 展开时显示下拉箭头，收起时显示星星 */}
-                                                {panelOpen ? (
-                                                    <ChevronUp size={22} className="rotate-180" />
-                                                ) : (
-                                                    <CloudDownload size={22} />
-                                                )}
-                                            </motion.div>
-                                        </AnimatePresence>
-                                    </motion.button>
+                                    </Button>
                                 </motion.div>
                             )}
                         </AnimatePresence>
@@ -409,19 +372,6 @@ export const ShareParser: React.FC = () => {
                     </div>
                 )}
 
-                <AnimatePresence>
-                    {panelOpen && (
-                        <motion.div
-                            initial={{ opacity: 0, y: 16, scale: 0.97 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 16, scale: 0.97 }}
-                            transition={{ type: 'spring', damping: 26, stiffness: 320 }}
-                            className="fixed bottom-6 right-6 z-[60] origin-bottom-right"
-                        >
-                            <DownloadManager onClose={() => setPanelOpen(false)} />
-                        </motion.div>
-                    )}
-                </AnimatePresence>
             </div>
         </div>
     );
