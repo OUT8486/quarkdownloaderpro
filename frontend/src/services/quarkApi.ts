@@ -14,6 +14,8 @@ import http from './http';
 
 interface ShareDetailData {
     list: RawFileItem[];
+    // 1 表示当前登录账号就是分享创建者；自建分享不能再次转存，只能直接取直链
+    is_owner?: number | boolean;
 }
 
 interface SaveFilesData {

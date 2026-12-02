@@ -59,7 +59,8 @@ export const ShareParser: React.FC = () => {
         st: string,
         fid: string = '0',
         depth: number = 0,
-        onPageLoaded?: ParseProgressReporter
+        onPageLoaded?: ParseProgressReporter,
+        onShareMeta?: (isOwner: boolean) => void
     ) => {
         let all: RawFileItem[] = [];
         let page = 1;
@@ -72,6 +73,9 @@ export const ShareParser: React.FC = () => {
             }
 
             const list = (res.data.list || []) as RawFileItem[];
+            if (res.data.is_owner === 1 || res.data.is_owner === true) {
+                onShareMeta?.(true);
+            }
             if (res.metadata?._total !== undefined) {
                 total = res.metadata._total;
             } else if (list.length === 0) {
@@ -93,9 +97,10 @@ export const ShareParser: React.FC = () => {
         fid: string = '0',
         depth: number = 0,
         parentPath: string = '',
-        onPageLoaded?: ParseProgressReporter
+        onPageLoaded?: ParseProgressReporter,
+        onShareMeta?: (isOwner: boolean) => void
     ): Promise<ShareFileNode[]> => {
-        const list = await getFileListPaged(pid, st, fid, depth, onPageLoaded);
+        const list = await getFileListPaged(pid, st, fid, depth, onPageLoaded, onShareMeta);
         const nodes: ShareFileNode[] = [];
 
         for (const item of list) {
@@ -117,7 +122,7 @@ export const ShareParser: React.FC = () => {
             };
 
             if (isDir) {
-                node.children = await getFileTreeRecursive(pid, st, item.fid, depth + 1, path, onPageLoaded);
+                node.children = await getFileTreeRecursive(pid, st, item.fid, depth + 1, path, onPageLoaded, onShareMeta);
             }
             nodes.push(node);
         }
@@ -157,6 +162,7 @@ export const ShareParser: React.FC = () => {
         setParseStatus({ text: isRefresh ? '正在重新解析...' : '正在获取访问令牌...', type: 'info' });
         addLog(`开始解析: ${targetUrl.substring(0, 50)}...`);
 
+        let shareIsOwner = false;
         const parseStats = {
             scannedItems: 0,
             scannedFiles: 0,
@@ -195,7 +201,15 @@ export const ShareParser: React.FC = () => {
 
             const stoken = resToken.data.stoken;
             notify('正在解析目录结构...', 'info');
-            const files = await getFileTreeRecursive(pwdId, stoken, pdirFid, 0, '', reportParseProgress);
+            const files = await getFileTreeRecursive(
+                pwdId,
+                stoken,
+                pdirFid,
+                0,
+                '',
+                reportParseProgress,
+                (isOwner) => { shareIsOwner ||= isOwner; }
+            );
             const allFiles = collectFiles(files);
 
             // 追加式写入：id 用 pwdId，同链接原地更新；已解析的其它链接完全不受影响
@@ -204,6 +218,7 @@ export const ShareParser: React.FC = () => {
                 pwdId,
                 stoken,
                 shareUrl: targetUrl,
+                isOwner: shareIsOwner,
                 files,
                 status: `解析完成，共 ${allFiles.length} 个文件`,
                 statusType: 'success',

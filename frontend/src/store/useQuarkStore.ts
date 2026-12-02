@@ -100,6 +100,8 @@ export interface ParsedShare {
     pwdId: string;
     stoken: string;
     shareUrl: string;
+    /** 当前账号是否就是分享创建者；自建分享不能走“转存到自己的网盘”流程 */
+    isOwner: boolean;
     files: ShareFileNode[];
     allFiles: ShareFileNode[];
     status: string;          // 该链接自己的状态文案（"解析完成，共 N 个文件" 等）
@@ -181,6 +183,8 @@ export interface DownloadTask {
     stoken: string;
     shareUrl: string;
     shareFidToken: string;
+    /** true = 自建分享，文件已在当前账号网盘中，直接取直链下载 */
+    isOwner: boolean;
 }
 
 /** 创建下载任务所需的单个文件信息（含所属链接的上下文） */
@@ -193,6 +197,7 @@ export interface TaskFileInput {
     file_name: string;
     size: number;
     shareFidToken: string;
+    isOwner: boolean;
 }
 
 // 未结束（仍在下载流程里）的状态：侧边栏角标、进度岛、批次控制都以此判断
@@ -314,6 +319,7 @@ const loadPendingDownloads = (): PendingDownloadsSnapshot | null => {
                 batchSize: Number(task.batchSize) || undefined,
                 savePath: typeof task.savePath === 'string' ? task.savePath : undefined,
                 startedAt: Number(task.startedAt) || undefined,
+                isOwner: task.isOwner === true,
                 shareId,
                 pwdId,
                 stoken,
@@ -588,6 +594,7 @@ export const useQuarkStore = create<QuarkState>((set) => ({
             stoken: file.stoken,
             shareUrl: file.shareUrl,
             shareFidToken: file.shareFidToken,
+            isOwner: file.isOwner,
         }));
 
         // 直接追加，不做全局排序：queueIndex 只在批次内有意义，

@@ -57,6 +57,7 @@ export const downloadSelectedFiles = async (): Promise<void> => {
         file_name: file.file_name,
         size: file.size,
         shareFidToken: file.share_fid_token,
+        isOwner: share.isOwner,
     })));
 
     store.notify(`已开始下载 ${tasks.length} 个文件`, 'info');
@@ -115,79 +116,89 @@ export const runDownloadBatch = async ({
         }
     };
 
-    // 单个任务的完整流水线：转存 -> 轮询 -> 暂停闸门 -> 取直链 -> 清理转存文件 -> 下载
+    // 单个任务流水线：自建分享直接取直链；别人分享先转存、轮询、取直链并清理临时文件。
     const runTask = async (task: DownloadTask): Promise<TaskOutcome> => {
         const id = task.id;
         const label = task.batchSize ? `[${task.queueIndex}/${task.batchSize}]` : `[${task.queueIndex}]`;
         let savedFid: string | null = null;
+        let downloadFid: string | null = task.isOwner ? task.fid : null;
 
         try {
-            // 分享上下文跟着任务走（一个批次可能跨多条链接）：缺失就没法转存，
+            // 分享上下文跟着任务走（一个批次可能跨多条链接）：缺失就没法处理，
             // 直接给出可读错误，交给外层 catch 标记 failed，不要静默失败
             if (!task.pwdId || !task.stoken) {
                 throw new Error('分享链接上下文已失效，请重新解析该链接');
             }
 
             addLog(`${label} 正在处理: ${task.filename}`);
-            setTaskPhase(id, 'transferring');
             store().updateTask(id, { startedAt: Date.now(), error: undefined });
 
-            addLog('  正在转存到网盘...');
-            const sr = await quarkApi.saveFiles(
-                task.pwdId,
-                task.stoken,
-                [task.fid],
-                [task.shareFidToken ?? '']
-            );
+            if (task.isOwner) {
+                addLog('  自建分享，文件已在当前网盘，跳过转存');
+            } else {
+                setTaskPhase(id, 'transferring');
+                addLog('  正在转存到网盘...');
+                const sr = await quarkApi.saveFiles(
+                    task.pwdId,
+                    task.stoken,
+                    [task.fid],
+                    [task.shareFidToken ?? '']
+                );
 
-            if (sr.status !== 200 || !sr.data) {
-                throw new Error(sr.message || '转存失败');
-            }
-
-            const transferTaskId = sr.data.task_id;
-
-            // 转存排队时间不可控：轮询 40 × 500ms ≈ 20 秒，任何时候拿到文件 ID 都继续
-            const TRANSFER_POLL_ATTEMPTS = 40;
-            // 有些响应即使 status 还没到 2 也已经带回了转存结果，先记下来做兜底清理
-            let lastSeenFid: string | null = null;
-            for (let r = 0; r < TRANSFER_POLL_ATTEMPTS; r++) {
-                await sleep(500);
-                // 取消检查点：转存阶段就被取消的任务不再继续轮询
-                if (batchState.cancelRequested || isTaskCancelled(id)) throw new Error('已取消');
-
-                const tr = await quarkApi.queryTask(transferTaskId, r);
-                lastSeenFid = tr.data?.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
-                if (tr.data && tr.data.status === 2) {
-                    savedFid = tr.data.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
-                    break;
+                if (sr.status !== 200 || !sr.data) {
+                    throw new Error(sr.message || '转存失败');
                 }
-            }
 
-            // 预算用尽后再补查一次（可能刚好差最后一次），并沿用响应里带回的 fid：
-            // saveFiles 已经在网盘根目录建好了文件，拿不到 fid 就没人能清理它
-            if (!savedFid && !batchState.cancelRequested && !isTaskCancelled(id)) {
-                try {
-                    const last = await quarkApi.queryTask(transferTaskId, TRANSFER_POLL_ATTEMPTS);
-                    lastSeenFid = last.data?.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
-                    if (last.data && last.data.status === 2) {
-                        savedFid = last.data.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
+                const transferTaskId = sr.data.task_id;
+
+                // 转存排队时间不可控：轮询 40 × 500ms ≈ 20 秒，任何时候拿到文件 ID 都继续
+                const TRANSFER_POLL_ATTEMPTS = 40;
+                // 有些响应即使 status 还没到 2 也已经带回了转存结果，先记下来做兜底清理
+                let lastSeenFid: string | null = null;
+                for (let r = 0; r < TRANSFER_POLL_ATTEMPTS; r++) {
+                    await sleep(500);
+                    // 取消检查点：转存阶段就被取消的任务不再继续轮询
+                    if (batchState.cancelRequested || isTaskCancelled(id)) throw new Error('已取消');
+
+                    const tr = await quarkApi.queryTask(transferTaskId, r);
+                    lastSeenFid = tr.data?.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
+                    if (tr.data && tr.data.status === 2) {
+                        savedFid = tr.data.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
+                        break;
                     }
-                } catch (e: unknown) {
-                    addLog(`  补查转存结果失败: ${getErrorMessage(e)}`, 'warn');
                 }
+
+                // 预算用尽后再补查一次（可能刚好差最后一次），并沿用响应里带回的 fid：
+                // saveFiles 已经在网盘根目录建好了文件，拿不到 fid 就没人能清理它
+                if (!savedFid && !batchState.cancelRequested && !isTaskCancelled(id)) {
+                    try {
+                        const last = await quarkApi.queryTask(transferTaskId, TRANSFER_POLL_ATTEMPTS);
+                        lastSeenFid = last.data?.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
+                        if (last.data && last.data.status === 2) {
+                            savedFid = last.data.save_as?.save_as_top_fids?.[0] ?? lastSeenFid;
+                        }
+                    } catch (e: unknown) {
+                        addLog(`  补查转存结果失败: ${getErrorMessage(e)}`, 'warn');
+                    }
+                }
+
+                if (!savedFid) {
+                    if (lastSeenFid) {
+                        // 转存没确认完成但已经拿到文件 ID：赋给 savedFid 交给 finally 兜底删除，
+                        // 否则这个已经建好的网盘文件会永久占用空间（状态未知，不能拿它去下载）
+                        savedFid = lastSeenFid;
+                        addLog('  转存未确认完成，正在清理网盘临时文件', 'warn');
+                    } else {
+                        // 连文件 ID 都没拿到：网盘根目录可能已经留下一个转存文件，必须明确告知用户
+                        addLog('转存超时：文件可能已转存到网盘根目录，请到网盘检查并手动删除', 'warn');
+                    }
+                    throw new Error('转存超时或未获取到文件 ID');
+                }
+                downloadFid = savedFid;
             }
 
-            if (!savedFid) {
-                if (lastSeenFid) {
-                    // 转存没确认完成但已经拿到文件 ID：赋给 savedFid 交给 finally 兜底删除，
-                    // 否则这个已经建好的网盘文件会永久占用空间（状态未知，不能拿它去下载）
-                    savedFid = lastSeenFid;
-                    addLog('  转存未确认完成，正在清理网盘临时文件', 'warn');
-                } else {
-                    // 连文件 ID 都没拿到：网盘根目录可能已经留下一个转存文件，必须明确告知用户
-                    addLog('转存超时：文件可能已转存到网盘根目录，请到网盘检查并手动删除', 'warn');
-                }
-                throw new Error('转存超时或未获取到文件 ID');
+            if (!downloadFid) {
+                throw new Error('未能确定需要下载的文件 ID');
             }
 
             setTaskPhase(id, 'preparing');
@@ -196,20 +207,22 @@ export const runDownloadBatch = async ({
             if (batchState.cancelRequested || isTaskCancelled(id)) throw new Error('已取消');
 
             addLog('  获取下载链接...');
-            const dl = await quarkApi.getDownloadUrl([savedFid]);
+            const dl = await quarkApi.getDownloadUrl([downloadFid]);
             if (!(dl.status === 200 && dl.data?.[0]?.download_url)) {
                 throw new Error(dl.message || '获取下载链接失败');
             }
 
             const downloadUrl = dl.data[0].download_url;
-            // 拿到 CDN URL 后立即删除转存文件（URL 自带鉴权 token，删除后仍有效）
-            try {
-                await quarkApi.deleteFiles([savedFid]);
-                addLog('  转存文件已清理');
-            } catch (e: unknown) {
-                addLog(`  转存清理失败: ${getErrorMessage(e)}`, 'warn');
+            // 只有转存产生的临时文件才能删除；自建分享的原始文件绝不能删。
+            if (savedFid) {
+                try {
+                    await quarkApi.deleteFiles([savedFid]);
+                    addLog('  转存文件已清理');
+                } catch (e: unknown) {
+                    addLog(`  转存清理失败: ${getErrorMessage(e)}`, 'warn');
+                }
+                savedFid = null; // 已删除，防止 finally 重复处理
             }
-            savedFid = null; // 已删除，防止 finally 重复处理
 
             await waitPauseGate(id);
             if (batchState.cancelRequested || isTaskCancelled(id)) throw new Error('已取消');
