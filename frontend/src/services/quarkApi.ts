@@ -104,9 +104,11 @@ export const quarkApi = {
         return data;
     },
 
-    getMemberInfo: async () => {
+    // cookie 可选：登录时用"待验证的 Cookie"发起校验，验证通过前不写入本地存储
+    getMemberInfo: async (cookie?: string) => {
         const { data } = await http.get<QuarkResponse<CapacityData>>('/member', {
             params: { fetch_subscribe: true, _ch: 'home', fetch_identity: true },
+            headers: cookie ? { 'x-cookie': cookie } : undefined,
         });
         return data;
     },
@@ -128,6 +130,15 @@ export const collectFiles = (nodes: ShareFileNode[], allFiles: ShareFileNode[] =
         }
     }
     return allFiles;
+};
+
+export const countDirs = (nodes: ShareFileNode[]): number => {
+    let total = 0;
+    for (const node of nodes) {
+        if (node.isDir) total += 1;
+        if (node.children.length > 0) total += countDirs(node.children);
+    }
+    return total;
 };
 
 export const parseShareUrl = (url: string) => {

@@ -1,6 +1,7 @@
 use reqwest::{Client, Method, redirect};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use url::Url;
 
 const HOST_PAN: &str = "pan.quark.cn";
@@ -30,12 +31,23 @@ pub fn get_api_routes() -> HashMap<&'static str, ApiRoute> {
     m
 }
 
+/// 进程内共享的 HTTP 客户端：复用连接池，避免每次 API 调用都重新做一次 TLS 握手
+/// （原实现每次请求都新建 Client，是解析大分享极慢的主因之一）。
+/// 同时补上了连接/整体超时——原先没有任何超时，上游卡住会让请求永久挂起。
 fn build_client() -> Client {
-    Client::builder()
-        .redirect(redirect::Policy::none())
-        .danger_accept_invalid_certs(false)
-        .build()
-        .expect("failed to build HTTP client")
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .redirect(redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(60))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .build()
+                .expect("failed to build HTTP client")
+        })
+        .clone()
 }
 
 pub struct ProxyResponse {
@@ -96,7 +108,6 @@ pub async fn proxy_request(
 }
 
 pub struct CookieResponse {
-    pub status: u16,
     pub body: bytes::Bytes,
     pub cookies: Vec<String>,
 }
@@ -156,7 +167,7 @@ pub async fn fetch_with_cookies(
         }
 
         let body = resp.bytes().await.map_err(|e| e.to_string())?;
-        return Ok(CookieResponse { status, body, cookies: all_cookies });
+        return Ok(CookieResponse { body, cookies: all_cookies });
     }
 }
 
@@ -186,14 +197,15 @@ pub fn split_cookie_header(header: &str) -> Vec<String> {
         .collect()
 }
 
+/// /account/info 里可展示的账号信息。
+/// 注意：登录与否的判定统一由 `can_read_account_info()` 负责，这里只做信息提取。
 struct AccountInfo {
-    pub is_logged_in: bool,
     pub nickname: String,
     pub message: String,
     pub code: String,
 }
 
-fn parse_account_info_state(status: u16, payload: &Value) -> AccountInfo {
+fn parse_account_info_state(payload: &Value) -> AccountInfo {
     let code_text = payload.get("code").and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
     let message_text = payload.get("message")
         .or_else(|| payload.get("msg"))
@@ -202,39 +214,19 @@ fn parse_account_info_state(status: u16, payload: &Value) -> AccountInfo {
         .unwrap_or("")
         .to_string();
 
-    let data = payload.get("data");
-    let nickname = data
+    let nickname = payload
+        .get("data")
         .and_then(|d| d.get("nickname"))
         .and_then(|n| n.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
 
-    let has_identity = !nickname.is_empty()
-        || data
-            .and_then(|d| d.get("mobilekps"))
-            .and_then(|v| v.as_str())
-            .map_or(false, |s| !s.is_empty());
-
-    let success = payload.get("success").and_then(|v| v.as_bool()).unwrap_or(false)
-        || code_text == "OK";
-
-    let combined = format!("{} {}", message_text, code_text);
-    let auth_error = combined.contains("未登录")
-        || combined.contains("登录失效")
-        || combined.to_lowercase().contains("invalid")
-        || combined.to_lowercase().contains("expired")
-        || combined.to_lowercase().contains("unauthorized")
-        || combined.to_lowercase().contains("forbidden");
-
-    let is_logged_in = (200..300).contains(&status) && success && has_identity && !auth_error;
-
-    AccountInfo { is_logged_in, nickname, message: message_text, code: code_text }
+    AccountInfo { nickname, message: message_text, code: code_text }
 }
 
 pub struct AccountVerifyResult {
     pub status_code: u16,
-    pub is_logged_in: bool,
     pub nickname: String,
     pub message: String,
     pub code: String,
@@ -255,11 +247,10 @@ pub async fn fetch_account_info_by_cookie(cookie_header: &str) -> Result<Account
     .await?;
 
     let payload: Value = serde_json::from_slice(&result.body).unwrap_or(Value::Null);
-    let state = parse_account_info_state(result.status, &payload);
+    let state = parse_account_info_state(&payload);
 
     Ok(AccountVerifyResult {
         status_code: result.status,
-        is_logged_in: state.is_logged_in,
         nickname: state.nickname,
         message: state.message,
         code: state.code,
@@ -277,27 +268,21 @@ pub fn can_read_account_info(status: u16, payload: &Value) -> bool {
 
     if success {
         if let Some(data) = payload.get("data") {
-            if data.get("nickname").and_then(|v| v.as_str()).map_or(false, |s| !s.trim().is_empty()) {
+            if data.get("nickname").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
                 return true;
             }
-            if data.get("mobilekps").and_then(|v| v.as_str()).map_or(false, |s| !s.trim().is_empty()) {
+            if data.get("mobilekps").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
                 return true;
             }
-            if data.as_object().map_or(false, |o| !o.is_empty()) {
+            if data.as_object().is_some_and(|o| !o.is_empty()) {
                 return true;
             }
         }
     }
 
-    let msg = format!(
-        "{}",
-        payload.get("message").or(payload.get("msg")).or(payload.get("error")).or(payload.get("code"))
-            .and_then(|v| v.as_str()).unwrap_or("")
-    ).to_lowercase();
-
-    if msg.contains("未登录") || msg.contains("登录失效") || msg.contains("invalid") || msg.contains("expired") || msg.contains("unauthorized") || msg.contains("forbidden") {
-        return false;
-    }
+    // 走到这里说明响应里没有可用的账号信息（无 success/code=OK，或 data 为空），
+    // 对调用方而言就是"读不到"。原先这里还做了一遍关键字判断，但两个分支
+    // 都返回 false，属于永远不生效的死代码，已删除。
     false
 }
 
@@ -334,13 +319,11 @@ pub async fn qr_get_cookie(st: &str) -> Result<Value, String> {
 
     let result = fetch_with_cookies(&url, vec![]).await?;
     let mut all_raw = result.cookies;
-    let mut cookie_str = all_raw.iter()
-        .filter_map(|c| c.split(';').next())
-        .map(|s| s.trim().to_string())
-        .collect::<Vec<_>>()
-        .join("; ");
+    // 用统一的拼接函数去重（同名 Cookie 后者覆盖前者），避免登录结果里同时存在
+    // 重复/过期的 __puus、__uid —— 直接 join 会让上游收到两份同名 Cookie
+    let mut cookie_str = build_cookie_header(&all_raw);
 
-    println!("[qrlogin/cookie] Step1 Cookie 字段: {}", extract_cookie_keys(&cookie_str));
+    log_line!("[qrlogin/cookie] Step1 Cookie 字段: {}", extract_cookie_keys(&cookie_str));
 
     // Step 2-4: 尝试补全 __puus
     let puus_steps = [
@@ -351,28 +334,24 @@ pub async fn qr_get_cookie(st: &str) -> Result<Value, String> {
 
     for (step, step_url) in puus_steps {
         if cookie_str.contains("__puus=") { break; }
-        println!("[qrlogin/cookie] 缺少 __puus, 尝试 {} ...", step);
+        log_line!("[qrlogin/cookie] 缺少 __puus, 尝试 {} ...", step);
         match fetch_with_cookies(step_url, all_raw.clone()).await {
             Ok(r) => {
                 if r.cookies.len() > all_raw.len() {
                     all_raw = r.cookies;
-                    cookie_str = all_raw.iter()
-                        .filter_map(|c| c.split(';').next())
-                        .map(|s| s.trim().to_string())
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    println!("[qrlogin/cookie] {} 新增 Cookie, 总字段: {}", step, extract_cookie_keys(&cookie_str));
+                    cookie_str = build_cookie_header(&all_raw);
+                    log_line!("[qrlogin/cookie] {} 新增 Cookie, 总字段: {}", step, extract_cookie_keys(&cookie_str));
                 } else {
-                    println!("[qrlogin/cookie] {} 未获取到新 Cookie", step);
+                    log_line!("[qrlogin/cookie] {} 未获取到新 Cookie", step);
                 }
             }
-            Err(e) => println!("[qrlogin/cookie] {} 失败: {}", step, e),
+            Err(e) => log_line!("[qrlogin/cookie] {} 失败: {}", step, e),
         }
     }
 
     let has_puus = cookie_str.contains("__puus=");
     if !has_puus {
-        println!("[qrlogin/cookie] 警告: 最终仍缺少 __puus, 下载功能可能受限");
+        log_line!("[qrlogin/cookie] 警告: 最终仍缺少 __puus, 下载功能可能受限");
     }
 
     let user_info: Value = serde_json::from_slice(&result.body).unwrap_or(Value::Null);
@@ -417,7 +396,7 @@ pub async fn logout(raw_cookie: &str) -> Result<Value, String> {
         Err(e) => {
             verify_error = e;
             AccountVerifyResult {
-                status_code: 0, is_logged_in: false, nickname: String::new(),
+                status_code: 0, nickname: String::new(),
                 message: String::new(), code: String::new(), payload: Value::Null,
             }
         }

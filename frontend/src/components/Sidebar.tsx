@@ -8,10 +8,11 @@ import {
     User,
     HardDrive,
     RefreshCw,
-    ChevronRight
+    ChevronRight,
+    ListChecks
 } from 'lucide-react';
 import { cn } from '../utils';
-import { useQuarkStore } from '../store/useQuarkStore';
+import { useQuarkStore, isTaskActive } from '../store/useQuarkStore';
 import { Button } from './ui/button';
 import { CapacityStats } from '../features/capacity/CapacityStats';
 
@@ -30,13 +31,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     activeTab,
     setActiveTab
 }) => {
-    const { isLoggedIn, toast } = useQuarkStore();
+    const { isLoggedIn, toast, downloadTasks } = useQuarkStore();
+
+    // 下载管理角标：只统计未结束的任务（排队/转存/准备/下载/暂停），为 0 时不显示
+    const activeTaskCount = downloadTasks.filter((task) => isTaskActive(task.status)).length;
 
     const menuItems = [
-        { id: 'parser', icon: Zap, label: '解析提取' },
-        { id: 'history', icon: RefreshCw, label: '解析历史' },
-        { id: 'settings', icon: Settings, label: '软件设置' },
-        { id: 'help', icon: HelpCircle, label: '使用说明' },
+        { id: 'parser', icon: Zap, label: '解析提取', badge: 0 },
+        { id: 'manager', icon: ListChecks, label: '下载管理', badge: activeTaskCount },
+        { id: 'history', icon: RefreshCw, label: '解析历史', badge: 0 },
+        { id: 'settings', icon: Settings, label: '软件设置', badge: 0 },
+        { id: 'help', icon: HelpCircle, label: '使用说明', badge: 0 },
     ];
 
     return (
@@ -45,12 +50,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="w-10 h-10 gradient-bg rounded-2xl flex items-center justify-center text-white shadow-lg shadow-purple-200/50">
                     <HardDrive size={22} strokeWidth={2.5} />
                 </div>
-                <div className="flex flex-col">
-                    <span className="font-display text-base font-medium tracking-tight text-slate-800 leading-none">
-                        Quark
-                    </span>
-                    <span className="font-display text-xs font-medium tracking-wide text-slate-500">
-                        Downloader Pro
+                <div className="flex flex-col justify-center">
+                    <span className="font-display text-base font-medium tracking-tight text-slate-800 leading-none whitespace-nowrap">
+                        QuarkDownload
                     </span>
                 </div>
             </div>
@@ -69,6 +71,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                         <item.icon size={20} strokeWidth={activeTab === item.id ? 2.5 : 2} />
                         <span className="font-semibold text-sm">{item.label}</span>
+                        {item.badge > 0 && (
+                            <span
+                                title={`${item.badge} 个进行中的下载任务`}
+                                className={cn(
+                                    "ml-auto min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums",
+                                    activeTab === item.id ? "mr-5 bg-white/20 text-white" : "bg-indigo-500 text-white"
+                                )}
+                            >
+                                {item.badge > 99 ? '99+' : item.badge}
+                            </span>
+                        )}
                         {activeTab === item.id && (
                             <motion.div
                                 layoutId="active-pill"
@@ -82,44 +95,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </nav>
 
             <div className="mt-auto space-y-4">
-                {/* 转移过来的并发设置 */}
-                {activeTab === 'parser' && (
-                    <div className="space-y-2">
-                        <div className="p-4 bg-white/10 rounded-2xl border border-white/10">
-                            <div className="flex items-center justify-between mb-2">
-                                <span className="text-[10px] font-bold text-slate-400 uppercase">下载线程</span>
-                                <input
-                                    type="number"
-                                    min="1" max="999"
-                                    value={useQuarkStore.getState().downloadThreads}
-                                    onChange={(e) => useQuarkStore.getState().setDownloadThreads(Number(e.target.value))}
-                                    className="w-14 text-right text-xs font-black text-indigo-500 bg-transparent outline-none border-b border-indigo-200 focus:border-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                />
-                            </div>
-                            <input
-                                type="range"
-                                min="1" max="128"
-                                value={Math.min(useQuarkStore.getState().downloadThreads, 128)}
-                                onChange={(e) => useQuarkStore.getState().setDownloadThreads(Number(e.target.value))}
-                                className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                            />
-                        </div>
-                        <div className="p-4 bg-white/10 rounded-2xl border border-white/10">
-                            <div className="flex items-center justify-between mb-2">
-                                <span className="text-[10px] font-bold text-slate-400 uppercase">同时下载</span>
-                                <span className="text-xs font-black text-indigo-500">{useQuarkStore.getState().downloadConcurrency}</span>
-                            </div>
-                            <input
-                                type="range"
-                                min="1" max="10"
-                                value={useQuarkStore.getState().downloadConcurrency}
-                                onChange={(e) => useQuarkStore.getState().setDownloadConcurrency(Number(e.target.value))}
-                                className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                            />
-                        </div>
-                    </div>
-                )}
-
                 {isLoggedIn ? (
                     <div className="space-y-4">
                         <CapacityStats onRefresh={onRefreshCapacity} />
@@ -136,7 +111,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             )}
                         >
                             {toast.isLoggingOut ? <RefreshCw size={14} className="animate-spin" /> : <LogOut size={14} strokeWidth={2.5} />}
-                            {toast.isLoggingOut ? '正在提出...' : '退出登录'}
+                            {toast.isLoggingOut ? '正在退出...' : '退出登录'}
                         </motion.button>
                     </div>
                 ) : (

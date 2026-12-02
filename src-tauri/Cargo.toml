@@ -1,7 +1,9 @@
 [package]
-name = "quark-downloader-pro"
-version = "0.1.0"
-description = "Quark Downloader Pro desktop shell"
+# 包名同时决定编译产物名（QuarkDownloader.exe）与 CARGO_PKG_NAME，
+# 需与应用显示名（tauri.conf.json 的 productName）、仓库名保持一致。
+name = "QuarkDownloader"
+version = "0.2.0"
+description = "QuarkDownloader desktop shell"
 authors = ["quark-team"]
 license = "MIT"
 edition = "2021"
@@ -10,9 +12,15 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-shell = "2"
+# 注意：>= 2.11.1 是安全下限。2.11.1 之前的版本在未配置 AppManifest 时，
+# 自定义（非插件）命令会完全绕过 ACL 检查，远程来源可直接 invoke
+# `download_file`（参数含 url 与 filename），配合任意导航即构成任意文件写入。
+# 升级后请执行一次 `cargo build`（或 `cargo update -p tauri`）刷新 Cargo.lock。
+# tray-icon：系统托盘（关闭窗口后进程常驻、托盘菜单退出）。
+# tauri 2.12.2 / tray-icon 0.25.1 已在 Cargo.lock 中，只是之前未启用该 feature。
+tauri = { version = "2.11.1", features = ["tray-icon"] }
 tauri-plugin-os = "2"
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", features = ["json", "stream", "native-tls"], default-features = false }
@@ -23,7 +31,6 @@ uuid = { version = "1", features = ["v4"] }
 url = "2"
 urlencoding = "2"
 bytes = "1"
-dirs = "5"
 
 [features]
 default = ["custom-protocol"]

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { RefreshCw, LogIn, ExternalLink, ShieldCheck, Key } from 'lucide-react';
 import { useQuarkStore } from '../../store/useQuarkStore';
@@ -12,12 +12,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 interface AuthModalProps {
     isOpen: boolean;
     onClose: () => void;
-    onLogout: () => void;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onLogout }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     const [activeTab, setActiveTab] = useState<'qr' | 'cookie'>('qr');
-    const { isLoggedIn, setCookie, addLog, notify } = useQuarkStore();
+    const { setCookie, addLog, notify } = useQuarkStore();
 
     // QR Login State
     const [qrToken, setQrToken] = useState('');
@@ -26,10 +25,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onLogout 
     const [qrHint, setQrHint] = useState('请使用夸克 APP 扫描二维码');
     const [cookieInput, setCookieInput] = useState('');
 
+    // onClose 在父组件里每次渲染都是新函数（父组件订阅了整个 store），
+    // 存进 ref 可以让 handleClose / completeQrLogin 引用稳定，避免扫码轮询被无关更新打断
+    const onCloseRef = useRef(onClose);
+    useEffect(() => {
+        onCloseRef.current = onClose;
+    }, [onClose]);
+
     const handleClose = useCallback(() => {
         setQrStatus('idle');
-        onClose();
-    }, [onClose]);
+        onCloseRef.current();
+    }, []);
 
     const fetchQrToken = async () => {
         setQrStatus('loading');
@@ -73,7 +79,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onLogout 
             if (res.cookie) {
                 setCookie(res.cookie);
                 addLog('登录成功', 'success');
-                notify('扫码登录成功，欢迎回来', 'success');
+                if (res.missing_puus) {
+                    // 后端已尽力补全 __puus：Cookie 不完整时部分接口（如下载）可能受限，明确提示而不是假装成功
+                    const hint = '扫码成功，但 Cookie 缺少 __puus，部分功能可能受限，建议稍后重新扫码';
+                    setQrHint(hint);
+                    addLog(hint, 'warn');
+                    notify(hint, 'warn');
+                } else {
+                    notify('扫码登录成功，欢迎回来', 'success');
+                }
                 setTimeout(handleClose, 1500);
             } else {
                 throw new Error('未获取到 Cookie');
@@ -112,33 +126,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onLogout 
         const trimmed = cookieInput.trim();
         if (!trimmed) return;
         setIsSaving(true);
+        // 先拿"待验证的 Cookie"去请求，验证通过后才写入本地存储：
+        // 这样验证失败或中途异常都不会破坏已有的登录状态
+        const hadPrevious = Boolean(useQuarkStore.getState().cookie);
         try {
-            setCookie(trimmed);
-            const res = await quarkApi.getMemberInfo();
+            const res = await quarkApi.getMemberInfo(trimmed);
             if (res.status === 200 || res.code === 0) {
+                setCookie(trimmed);
                 addLog('Cookie 已保存并验证通过', 'success');
                 notify('登录成功，欢迎回来', 'success');
                 handleClose();
             } else {
-                setCookie('');
-                notify('Cookie 无效，请检查后重新输入', 'error');
+                notify(`Cookie 无效，请检查后重新输入${hadPrevious ? '（原有登录状态未受影响）' : ''}`, 'error');
             }
         } catch {
-            setCookie('');
-            notify('Cookie 验证失败，请检查是否正确', 'error');
+            notify(`Cookie 验证失败，请检查是否正确${hadPrevious ? '（原有登录状态未受影响）' : ''}`, 'error');
         } finally {
             setIsSaving(false);
         }
     };
 
+    // 仅清空输入框，不做退出登录（退出登录在侧边栏）
     const clearCookie = () => {
         setCookieInput('');
-        if (isLoggedIn) {
-            onLogout();
-            handleClose();
-        } else {
-            notify('请先填写 Cookie', 'info');
-        }
     };
 
     const qrUrl = `https://su.quark.cn/4_eMHBJ?token=${encodeURIComponent(qrToken)}&client_id=532&ssb=weblogin&uc_param_str=&uc_biz_str=${encodeURIComponent('S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0')}`;
@@ -262,7 +272,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onLogout 
                                     variant="outline"
                                     className="px-6 rounded-xl h-12 font-bold text-slate-500"
                                 >
-                                    重置
+                                    清空
                                 </Button>
                             </div>
                             <div className="flex items-start gap-3 p-4 bg-indigo-50/50 rounded-2xl border border-indigo-100/50">

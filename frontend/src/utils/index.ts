@@ -25,6 +25,11 @@ export function formatTime(ts: number) {
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Tauri 2 运行时会注入 window.__TAURI_INTERNALS__；纯浏览器调试时不存在，
+// 此时 invoke / 原生对话框都不可用，调用方需要降级成可读的中文提示
+export const isDesktopRuntime = () =>
+    typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
 const HTTP_STATUS_MESSAGE: Record<number, string> = {
     400: '请求参数错误，请检查输入内容',
     401: '登录状态已失效，请重新登录',
