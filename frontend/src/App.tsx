@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ShieldCheck, HardDrive } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { useQuarkStore, isTaskFinished } from './store/useQuarkStore';
+import { useQuarkStore, isTaskFinished, hasResumableTaskContext } from './store/useQuarkStore';
 import { quarkApi } from './services/quarkApi';
 import { ShareParser } from './features/share-parse/ShareParser';
 import { ShareLinkBar } from './features/share-parse/ShareLinkBar';
@@ -62,7 +62,7 @@ function App() {
     // 缺上下文的任务（例如本地缓存被清理过）没有直链可用，续传不可能成功，
     // 如实标记为失败，而不是留下一行假装「已暂停」却永远不会动的任务。
     const invalidMessage = '分享链接上下文已失效，无法继续下载，请重新解析分享链接后再下载';
-    const invalidTasks = restoredTasks.filter((task) => !task.pwdId || !task.stoken);
+    const invalidTasks = restoredTasks.filter((task) => !hasResumableTaskContext(task));
     const restorableCount = restoredTasks.length - invalidTasks.length;
 
     invalidTasks.forEach((task) => {

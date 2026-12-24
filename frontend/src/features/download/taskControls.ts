@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useQuarkStore, isTaskFinished } from '../../store/useQuarkStore';
+import { useQuarkStore, isTaskFinished, hasResumableTaskContext } from '../../store/useQuarkStore';
 import type { DownloadTask } from '../../store/useQuarkStore';
 import { getErrorMessage } from '../../utils';
 import { runDownloadBatch } from './downloadBatch';
@@ -223,7 +223,7 @@ const startResumeBatch = (tasks: DownloadTask[]): boolean => {
     const validTasks: DownloadTask[] = [];
 
     for (const task of tasks) {
-        if (!task.pwdId || !task.stoken) {
+        if (!hasResumableTaskContext(task)) {
             updateTask(task.id, { status: 'failed', error: message, speed: 0, finishedAt: Date.now() });
             continue;
         }

@@ -218,6 +218,7 @@ export const ShareParser: React.FC = () => {
                 pwdId,
                 stoken,
                 shareUrl: targetUrl,
+                passcode,
                 isOwner: shareIsOwner,
                 files,
                 status: `解析完成，共 ${allFiles.length} 个文件`,

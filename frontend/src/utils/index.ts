@@ -25,6 +25,11 @@ export function formatTime(ts: number) {
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export const extractSharePasscode = (url: string): string => {
+    const match = url.match(/[?&](?:pwd|passcode|password|pw)=([a-zA-Z0-9]{4})/i);
+    return match?.[1] ?? '';
+};
+
 // Tauri 2 运行时会注入 window.__TAURI_INTERNALS__；纯浏览器调试时不存在，
 // 此时 invoke / 原生对话框都不可用，调用方需要降级成可读的中文提示
 export const isDesktopRuntime = () =>
@@ -82,9 +87,6 @@ export function getErrorMessage(error: unknown) {
         if (typeof status === 'number') {
             const statusMessage = resolveStatusMessage(status);
 
-            if (status === 404) {
-                return statusMessage;
-            }
             const detail = pickMessageFromResponseData(maybeError.response?.data);
             return detail ? `${statusMessage}（${detail}）` : statusMessage;
         }

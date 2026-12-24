@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import type { ShareFileNode } from '../types/quark';
-import { isDesktopRuntime } from '../utils';
+import { extractSharePasscode, isDesktopRuntime } from '../utils';
 
 export interface LogEntry {
     message: string;
@@ -100,6 +100,7 @@ export interface ParsedShare {
     pwdId: string;
     stoken: string;
     shareUrl: string;
+    passcode: string;
     /** 当前账号是否就是分享创建者；自建分享不能走“转存到自己的网盘”流程 */
     isOwner: boolean;
     files: ShareFileNode[];
@@ -182,9 +183,11 @@ export interface DownloadTask {
     pwdId: string;
     stoken: string;
     shareUrl: string;
+    passcode: string;
     shareFidToken: string;
     /** true = 自建分享，文件已在当前账号网盘中，直接取直链下载 */
     isOwner: boolean;
+    transferredFid?: string;
 }
 
 /** 创建下载任务所需的单个文件信息（含所属链接的上下文） */
@@ -193,6 +196,7 @@ export interface TaskFileInput {
     pwdId: string;
     stoken: string;
     shareUrl: string;
+    passcode: string;
     fid: string;
     file_name: string;
     size: number;
@@ -213,6 +217,12 @@ export const isTaskActive = (status: DownloadTaskStatus) => ACTIVE_TASK_STATUSES
 
 export const isTaskFinished = (status: DownloadTaskStatus) =>
     status === 'done' || status === 'failed' || status === 'cancelled';
+
+export const hasResumableTaskContext = (task: DownloadTask) => {
+    if (task.isOwner) return !!task.fid;
+    if (task.transferredFid) return true;
+    return !!task.pwdId && (!!task.stoken || !!task.shareUrl);
+};
 
 // 未完成的下载队列落盘：应用被关闭（甚至被强杀）后，下次启动靠它恢复任务并续传。
 // 已结束的任务不落盘——它们只是本次会话的历史记录。
@@ -252,6 +262,7 @@ interface LegacyBatchContext {
     pwdId: string;
     stoken: string;
     shareUrl: string;
+    passcode?: string;
     tokenByFid: Record<string, string>;
 }
 
@@ -261,9 +272,26 @@ const parseLegacyContext = (value: unknown): LegacyBatchContext => {
         pwdId: typeof ctx.pwdId === 'string' ? ctx.pwdId : '',
         stoken: typeof ctx.stoken === 'string' ? ctx.stoken : '',
         shareUrl: typeof ctx.shareUrl === 'string' ? ctx.shareUrl : '',
+        passcode: typeof ctx.passcode === 'string' ? ctx.passcode : '',
         tokenByFid:
             ctx.tokenByFid && typeof ctx.tokenByFid === 'object' ? { ...ctx.tokenByFid } : {},
     };
+};
+
+const resolveTaskPasscode = (
+    task: Partial<DownloadTask>,
+    pwdId: string,
+    shareUrl: string,
+    legacyPasscode: string,
+    history: ParseHistoryEntry[]
+): string => {
+    const direct = typeof task.passcode === 'string' ? task.passcode.trim() : '';
+    if (direct) return direct;
+    const fromUrl = extractSharePasscode(shareUrl);
+    if (fromUrl) return fromUrl;
+    if (legacyPasscode) return legacyPasscode;
+    const historyUrl = history.find((entry) => entry.id === pwdId || entry.pwdId === pwdId)?.url ?? '';
+    return extractSharePasscode(historyUrl);
 };
 
 const loadPendingDownloads = (): PendingDownloadsSnapshot | null => {
@@ -304,6 +332,16 @@ const loadPendingDownloads = (): PendingDownloadsSnapshot | null => {
             const shareId = typeof task.shareId === 'string' && task.shareId
                 ? task.shareId
                 : pwdId || 'legacy';
+            const passcode = resolveTaskPasscode(
+                task,
+                pwdId,
+                shareUrl,
+                legacy?.passcode ?? '',
+                loadParseHistory()
+            );
+            const transferredFid = typeof task.transferredFid === 'string' && task.transferredFid
+                ? task.transferredFid
+                : undefined;
 
             tasks.push({
                 id: task.id,
@@ -324,7 +362,9 @@ const loadPendingDownloads = (): PendingDownloadsSnapshot | null => {
                 pwdId,
                 stoken,
                 shareUrl,
+                passcode,
                 shareFidToken,
+                transferredFid,
             });
         }
         if (tasks.length === 0) return null;
@@ -593,6 +633,7 @@ export const useQuarkStore = create<QuarkState>((set) => ({
             pwdId: file.pwdId,
             stoken: file.stoken,
             shareUrl: file.shareUrl,
+            passcode: file.passcode || extractSharePasscode(file.shareUrl),
             shareFidToken: file.shareFidToken,
             isOwner: file.isOwner,
         }));
@@ -714,7 +755,7 @@ let lastPersistSignature = '';
 const activeTaskSignature = (tasks: DownloadTask[]) =>
     tasks
         .filter((task) => isTaskActive(task.status))
-        .map((task) => `${task.id}:${task.status}`)
+        .map((task) => `${task.id}:${task.status}:${task.transferredFid ?? ''}`)
         .join('|');
 
 const flushPendingDownloads = () => {

@@ -10,6 +10,7 @@ import type {
     ShareTokenData,
     TaskResponse,
 } from '../types/quark';
+import { extractSharePasscode } from '../utils';
 import http from './http';
 
 interface ShareDetailData {
@@ -52,6 +53,43 @@ export const quarkApi = {
     getShareToken: async (pwdId: string, passcode: string) => {
         const { data } = await http.post<QuarkResponse<ShareTokenData>>('/share/token', { pwd_id: pwdId, passcode });
         return data;
+    },
+
+    listAllShareFiles: async (pwdId: string, stoken: string, pdirFid: string = '0') => {
+        const result: RawFileItem[] = [];
+        const stack: string[] = [pdirFid || '0'];
+        const visited = new Set<string>();
+        const queued = new Set<string>(stack);
+        while (stack.length > 0) {
+            const dirFid = stack.pop()!;
+            queued.delete(dirFid);
+            if (visited.has(dirFid)) continue;
+            visited.add(dirFid);
+            let page = 1;
+            let total = Infinity;
+            let fetched = 0;
+            const dirs: RawFileItem[] = [];
+            while (fetched < total) {
+                const detail = await quarkApi.getShareDetail(pwdId, stoken, dirFid, page);
+                if (detail.status !== 200 || !detail.data) {
+                    throw new Error(detail.message || '刷新分享文件列表失败');
+                }
+                const list = detail.data.list || [];
+                result.push(...list);
+                fetched += list.length;
+                dirs.push(...list.filter((item) => item.dir || item.file_type === 0 || item.obj_category === 'dir'));
+                if (detail.metadata?._total !== undefined) total = detail.metadata._total;
+                if (list.length === 0 || list.length < 50) break;
+                page += 1;
+            }
+            for (const item of dirs) {
+                if (!visited.has(item.fid) && !queued.has(item.fid)) {
+                    stack.push(item.fid);
+                    queued.add(item.fid);
+                }
+            }
+        }
+        return result;
     },
 
     getShareDetail: async (pid: string, st: string, fid: string = '0', page: number = 1) => {
@@ -146,14 +184,12 @@ export const countDirs = (nodes: ShareFileNode[]): number => {
 export const parseShareUrl = (url: string) => {
     const cleanUrl = url.replace(/\[.*?\]/g, '').trim();
     let pwdId = '';
-    let passcode = '';
     let pdirFid = '0';
 
     const m1 = cleanUrl.match(/\/s\/([a-zA-Z0-9]+)/);
     if (m1) pwdId = m1[1];
 
-    const m2 = cleanUrl.match(/[?&](pwd|passcode|password|pw)=([a-zA-Z0-9]{4})/i);
-    if (m2) passcode = m2[2];
+    const passcode = extractSharePasscode(cleanUrl);
 
     const m3 = cleanUrl.match(/#\/list\/share\/([a-zA-Z0-9]+)/);
     if (m3) pdirFid = m3[1];
