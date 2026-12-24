@@ -1275,7 +1275,13 @@ async fn download_segment_once(
                     .await
                     .map_err(|e| format!("写入失败: {}", e))?;
                 seg_downloaded += chunk.len() as u64;
-                progress.store(seg_downloaded, Ordering::Relaxed);
+                // 只把已经写进分片文件（离开 BufWriter 缓冲区）的字节计入进度。
+                // 缓冲区里的数据还只在内存里：此时暂停后退出/重启软件，这些字节会丢失，
+                // 续传会从磁盘上的较短长度继续，进度条就会“倒退”。
+                progress.store(
+                    seg_downloaded.saturating_sub(writer.buffer().len() as u64),
+                    Ordering::Relaxed,
+                );
             }
             Ok(None) => break,
             Err(e) => {
@@ -1291,6 +1297,8 @@ async fn download_segment_once(
         .flush()
         .await
         .map_err(|e| format!("flush 失败: {}", e))?;
+    // flush 后缓冲区内容已落盘，把进度补到完整值
+    progress.store(seg_downloaded, Ordering::Relaxed);
 
     // 长度校验：少收或多收都判失败（由上层决定是否重试）
     if seg_downloaded != expected {
@@ -2131,6 +2139,95 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read(&chunk2).unwrap(), expected);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 进度条只能统计已经写入分片文件的字节。BufWriter 里尚未落盘的数据若被提前算进去，
+    /// 暂停后退出/重启时这些字节会丢失，续传的起点比进度条显示的值小，于是“进度倒退”。
+    #[tokio::test]
+    async fn progress_never_counts_unflushed_writer_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _serial = PAUSE_TEST_LOCK.lock().await;
+        let total: usize = 128 * 1024;
+        let body: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let half = total / 2;
+
+        // 慢速服务器：发完一半数据后停顿一段时间，此时客户端刚把这一半写入 BufWriter 缓冲区。
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body_for_server = body.clone();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req = vec![0u8; 8192];
+            let _ = stream.read(&mut req).await;
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                total,
+                total - 1,
+                total
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(&body_for_server[..half]).await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let _ = stream.write_all(&body_for_server[half..]).await;
+            let _ = stream.flush().await;
+        });
+        let url = format!("http://127.0.0.1:{}/file.bin", port);
+
+        let dir = unique_temp_dir("progress-buffer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let chunk = dir.join("chunk_0");
+        let progress = Arc::new(AtomicU64::new(0));
+
+        let client = build_client().unwrap();
+        let epoch = DOWNLOAD_EPOCH.load(Ordering::SeqCst);
+        let task_progress = Arc::clone(&progress);
+        let task_chunk = chunk.clone();
+        let handle = tokio::spawn(async move {
+            download_segment_once(
+                &client,
+                &url,
+                "",
+                &task_chunk,
+                0,
+                (total - 1) as u64,
+                &task_progress,
+                epoch,
+                "test-progress-buffer",
+            )
+            .await
+            .unwrap()
+        });
+
+        // 在服务器中途停顿、数据还躺在 BufWriter 缓冲区里的窗口内采样：
+        // 上报的进度绝不能超过磁盘上分片的实际长度。
+        let mut saw_buffered_window = false;
+        for _ in 0..300 {
+            let on_disk = std::fs::metadata(&chunk).map(|m| m.len()).unwrap_or(0);
+            let reported = progress.load(Ordering::Relaxed);
+            assert!(
+                reported <= on_disk,
+                "进度 {} 超过了已落盘的 {} 字节",
+                reported,
+                on_disk
+            );
+            if !handle.is_finished() && on_disk == 0 {
+                saw_buffered_window = true;
+            }
+            if handle.is_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        handle.await.unwrap();
+        assert!(saw_buffered_window, "未能在缓冲区未刷盘的窗口内采样");
+        assert_eq!(progress.load(Ordering::Relaxed), total as u64);
+        assert_eq!(std::fs::read(&chunk).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
